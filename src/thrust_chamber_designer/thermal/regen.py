@@ -67,6 +67,8 @@ class HeatTransfer():
         self.out = output								# output class
         self.settings2D = settings2D					# settings for 2D thermal sim
 
+        self.friction = {}								# friction factors of the current section by Reynolds number
+
         # wall stress analysis, wall is free of thermal stress at ambient temperature. Creep rupture over firings of firing_time [s]
         self.stress = WallStress(material, cooling_geometry, T_amb, firing_time, firings)
 
@@ -137,9 +139,12 @@ class HeatTransfer():
         
         
     def friction_factor(self, idx, Re):
-        # Darcy Friction Factor from the Colebrook equation. Use surface roughness given in Material Class
-        surface_roughness = self.material.roughness
-        return scipy.optimize.fsolve(lambda f: -2 * np.log10(surface_roughness / (3.7 * self.D_h[idx]) + 2.51 / (Re * np.sqrt(f))) -1 / np.sqrt(f), 0.001)[0]
+        # Darcy Friction Factor from the Colebrook equation. Use surface roughness given in Material Class. The Reynolds number
+        # stays the same while a section is solved, so the factors of the section are kept
+        if Re not in self.friction:
+            surface_roughness = self.material.roughness
+            self.friction[Re] = scipy.optimize.fsolve(lambda f: -2 * np.log10(surface_roughness / (3.7 * self.D_h[idx]) + 2.51 / (Re * np.sqrt(f))) -1 / np.sqrt(f), 0.001)[0]
+        return self.friction[Re]
 
 
     def curvature_factor(self, idx):
@@ -291,41 +296,55 @@ class HeatTransfer():
         S      = 1 / (1 + 0.055 * self.Re**0.16)
         q_chf  = self.q_chf_post
 
-        def nucleate(T_wall, h):
-            q    = h * (T_wall - self.coolant.T)
+        def pool_boiling(q):
+            # Heat transfer coefficient of pool boiling at the heat flux q and its exponent, d ln(h_pool) / d ln(q). Mixtures boil worse than pure
+            # fluids, since the volatile component has to diffuse to the wall: correction of Thome and Shakir (1987) with the boiling range
+            # of the mixture and a mass transfer coefficient of 0.0003 m/s. No effect for pure fluids
+            h_pool   = cooper * q**0.67
+            ratio    = h_pool / q * sat.dT_bp
+            q_r      = q / (sat.rho_l * sat.Hvap * 0.0003)
+            decay    = np.exp(-q_r)
+            slowdown = 1 + ratio * (1 - decay)
+            return h_pool / slowdown, 0.67 - ratio * (q_r * decay - 0.33 * (1 - decay)) / slowdown
+
+        def nucleate(T_wall):
+            q    = halpha_c * (T_wall - self.coolant.T)
             boil = T_wall > sat.T_bubble
+            if not np.any(boil):
+                return q
             q_fc = q[boil]
             q_b  = np.maximum(q_fc, 1.0)
 
-            # the pool boiling heat transfer coefficient depends on the heat flux itself, this iteration always converges
-            for i in range(40):
-                h_pool  = cooper * q_b**0.67
-                # mixtures boil worse than pure fluids, since the volatile component has to diffuse to the wall: correction of Thome and Shakir (1987)
-                # with the boiling range of the mixture and a mass transfer coefficient of 0.0003 m/s. No effect for pure fluids
-                h_pool /= 1 + h_pool / q_b * sat.dT_bp * (1 - np.exp(-q_b / (sat.rho_l * sat.Hvap * 0.0003)))
-                q_b     = np.sqrt(q_fc**2 + (S * h_pool * (T_wall[boil] - sat.T_bubble))**2)
+            # the pool boiling heat transfer coefficient depends on the heat flux itself: Newton iteration for ln(q_b), which always converges
+            # because the exponent of the heat flux on the right hand side is lower than 1
+            for i in range(50):
+                h_pool, n = pool_boiling(q_b)
+                q_nb2     = (S * h_pool * (T_wall[boil] - sat.T_bubble))**2
+                q_2       = q_fc**2 + q_nb2
+                step      = (np.log(q_b) - 0.5 * np.log(q_2)) / (1 - n * q_nb2 / q_2)
+                q_b       = q_b * np.exp(-step)
+                if np.max(np.abs(step)) < 1e-12:
+                    break
 
             q[boil] = q_b
             return q
 
+        if q_chf is not None:
+            # wall temperature at which nucleate boiling reaches the CHF at each face. The heat flux is known there, and with it the heat
+            # transfer coefficient of pool boiling, which leaves a quadratic equation for the superheat of the wall
+            h_2   = halpha_c**2
+            b_2   = h_2 + (S * pool_boiling(q_chf)[0])**2
+            dT_s  = sat.T_bubble - self.coolant.T
+            T_chf = sat.T_bubble + np.maximum((np.sqrt(np.maximum(h_2**2 * dT_s**2 + b_2 * (q_chf**2 - h_2 * dT_s**2), 0.0)) - h_2 * dT_s) / b_2, 0.0)
+
         def heat_flux(T_wall):
-            q = nucleate(T_wall, halpha_c)
+            q = nucleate(T_wall)
             if q_chf is None:
                 return q
 
-            over = q > q_chf
-            if np.any(over):
-                # wall temperature at which nucleate boiling reaches the CHF at these faces, by bisection
-                h, lo, hi = halpha_c[over], np.full(np.sum(over), sat.T_bubble), T_wall[over].copy()
-                for i in range(40):
-                    mid    = 0.5 * (lo + hi)
-                    above  = nucleate(mid, h) > q_chf
-                    hi, lo = np.where(above, mid, hi), np.where(above, lo, mid)
-                T_chf = 0.5 * (lo + hi)
-
-                # post-CHF branch: constant heat flux during the first temperature excursion, then rising linearly with the wall temperature
-                q[over] = np.minimum(q[over], q_chf * np.maximum(1.0, 1 + (T_wall[over] - T_chf - POST_CHF_DT_FLAT) / POST_CHF_DT_SLOPE))
-            return q
+            # post-CHF branch: constant heat flux during the first temperature excursion, then rising linearly with the wall temperature
+            post = np.minimum(q, q_chf * np.maximum(1.0, 1 + (T_wall - T_chf - POST_CHF_DT_FLAT) / POST_CHF_DT_SLOPE))
+            return np.where(q > q_chf, post, q)
 
         dT    = 0.01
         q     = heat_flux(T_wall)
@@ -383,6 +402,7 @@ class HeatTransfer():
 
 
     def section_heat_flux(self, idx):
+        self.friction = {}
         self.q_rad = self.radiation(idx)
         
         # solve 2D section temperature profile, passes functions for heat transfer coefficients for temperature dependence of boundary conditions
@@ -446,8 +466,8 @@ class HeatTransfer():
         # wall temperatures and stresses with the coolant pressure at the inlet of the section
         self.wall_stress = self.stress.section(idx, solver, self.coolant.P, self.gas.p_s[idx])
 		
-        # ensure that FiPy output object is actually a float, multiplied by the number of channels for total area. Q_c is per length of the channel
-        Q = float(solver.Q_c) * self.section_length[idx] * self.cooling_geometry.n_channels[idx]
+        # heat into the coolant, multiplied by the number of channels for total area. Q_c is per length of the channel
+        Q = solver.Q_c * self.section_length[idx] * self.cooling_geometry.n_channels[idx]
 
  
         # update cooling fluid and pressure. Expected temperature rise and pressure drop 

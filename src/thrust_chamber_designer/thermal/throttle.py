@@ -8,9 +8,9 @@ O/F. Everything else follows from these two, and the thermal model runs on each 
     jacket pressure  see jacket_inlet_pressure()
 
 The O/F schedule is not an input: run_map() solves every chamber pressure with every O/F, and pick_schedule() reads the schedule off this
-map. The map is solved twice, with the film as modelled and without credit for it (same flows and pressures, the wall does not see the
-film). The liquid film model is not validated at and downstream of the throat, and fuel rich points reach it, so the real engine lies
-between the two.
+map. With ThrottleSettings.no_film_credit the map is solved twice, with the film as modelled and without credit for it (same flows and
+pressures, the wall does not see the film). The liquid film model is not validated at and downstream of the throat, and fuel rich points
+reach it, so the real engine lies between the two.
 
     map_results = run_map(nd, out, jobs)
     schedule = pick_schedule(map_results, nd.design.throttle, film=False)     # [(pc fraction, O/F)]
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import pipeline
-from ..core.chemistry import BipropCEA
+from ..core.chemistry import BipropCEA, g0
 from ..core.mass_budget import mass_budget
 from .isentropic_flow import Isentropic
 from .regen import POST_CHF_P_MIN
@@ -95,6 +95,11 @@ class ThrottleResult:
     @property
     def separation_risk(self):
         return self.p_exit < SEPARATION_RATIO * self.ambient_pressure
+
+    @property
+    def isp(self):
+        # specific impulse at the ambient pressure, of the thrust estimate with attached flow and the flow through the throat [s]
+        return self.thrust / (self.m_total * g0) if self.m_total > 0 else math.nan
 
 
 def jacket_inlet_pressure(nd, Pc, fuel_feed):
@@ -296,12 +301,12 @@ def map_axes(design):
 
 
 def credit_modes(design):
-    # without film the two solutions are the same
-    return (True, False) if design.film.total_fraction > 0 else (True,)
+    # the film as modelled, and without credit for it if asked for. Without film the two solutions are the same
+    return (True, False) if design.film.total_fraction > 0 and design.throttle.no_film_credit else (True,)
 
 
 def run_map(nd, out, jobs=None, progress=None, stop=None, status=None):
-    """Every chamber pressure with every O/F, with and without credit for the film"""
+    """Every chamber pressure with every O/F, in each of the credit_modes() of the film"""
     d = nd.design
     fractions, ofs = map_axes(d)
     points = [(frac, of, film) for film in credit_modes(d) for frac in fractions for of in ofs]
@@ -406,24 +411,74 @@ def summary(schedules, settings):
     # results of the schedules for the terminal
     for name, results in schedules.items():
         print("\nSchedule: %s" % name.replace("_", " "))
-        print("%5s %5s %6s %7s %6s %7s %6s %5s %7s %5s %5s %8s  %s"
-              % ("Pc", "O/F", "feed", "p_in", "F", "T_wall", "q/CHF", "post", "subcool", "fail", "Y", "life", "notes"))
-        print("%5s %5s %6s %7s %6s %7s %6s %5s %7s %5s %5s %8s"
-              % ("[%]", "[-]", "O/F", "[bar]", "[N]", "[K]", "[-]", "[-]", "[K]", "[-]", "[-]", "[firings]"))
+        print("%5s %5s %6s %7s %6s %5s %7s %6s %5s %7s %5s %5s %8s  %s"
+              % ("Pc", "O/F", "feed", "p_in", "F", "Isp", "T_wall", "q/CHF", "post", "subcool", "fail", "Y", "life", "notes"))
+        print("%5s %5s %6s %7s %6s %5s %7s %6s %5s %7s %5s %5s %8s"
+              % ("[%]", "[-]", "O/F", "[bar]", "[N]", "[s]", "[K]", "[-]", "[-]", "[K]", "[-]", "[-]", "[firings]"))
         for r in results:
             if r.error:
                 print("%5.0f %5.2f  not solved: %s" % (r.pc_fraction * 100, r.of_ratio, r.error.strip().splitlines()[-1]))
                 continue
             state = "" if passes(r, settings) else "OUTSIDE LIMITS, "
-            print("%5.0f %5.2f %6.2f %7.1f %6.0f %7.0f %6.2f %5d %7.0f %5d %5.2f %8.3g  %s%s"
-                  % (r.pc_fraction * 100, r.of_ratio, r.of_feed, r.p_inlet / 1e5, r.thrust, r.T_wall, r.chf_ratio, r.n_post_chf,
+            print("%5.0f %5.2f %6.2f %7.1f %6.0f %5.0f %7.0f %6.2f %5d %7.0f %5d %5.2f %8.3g  %s%s"
+                  % (r.pc_fraction * 100, r.of_ratio, r.of_feed, r.p_inlet / 1e5, r.thrust, r.isp, r.T_wall, r.chf_ratio, r.n_post_chf,
                      r.subcooling_min, r.n_failed, r.Y, r.life_startup, state, notes(r)))
 
 
-def draw_map(fig, results, settings, film, schedule=(), axes=None, fontsize=8.5, theme="light"):
+@dataclass(frozen=True)
+class MapQuantity:
+    """A quantity the throttle map can show as a heatmap"""
+    group: str                          # heading in the list of quantities
+    title: str                          # with the unit
+    value: typing.Callable              # of a ThrottleResult
+    fmt: str                            # of the numbers in the cells
+    high_is_bad: bool                   # True if a high value is the unfavourable end, which gets the strong end of the colours
+    log: bool = False                   # colours on a log scale, for quantities over decades
+
+
+MAP_QUANTITIES = {
+    "T_wall":         MapQuantity("Wall", "Peak gas side wall temperature [K]", lambda r: r.T_wall, "%.0f", True),
+    "T_wall_coolant": MapQuantity("Wall", "Peak wall temperature in the channels [K]", lambda r: r.T_wall_coolant, "%.0f", True),
+    "dT_wall":        MapQuantity("Wall", "Temperature difference through the inner wall [K]", lambda r: r.dT_wall, "%.0f", True),
+    "q_max":          MapQuantity("Wall", "Peak heat flux into the wall [MW/m²]", lambda r: r.q_max / 1e6, "%.1f", True),
+    "chf_ratio":      MapQuantity("Coolant", "Heat flux at the channel bottom / CHF", lambda r: r.chf_ratio, "%.2f", True),
+    "subcooling_min": MapQuantity("Coolant", "Lowest subcooling of the coolant [K]", lambda r: r.subcooling_min, "%.0f", False),
+    "p_inlet":        MapQuantity("Coolant", "Coolant pressure at the channel inlet [bar]", lambda r: r.p_inlet / 1e5, "%.1f", False),
+    "p_coolant_min":  MapQuantity("Coolant", "Lowest coolant pressure [bar]", lambda r: r.p_coolant_min / 1e5, "%.1f", False),
+    "dp_channels":    MapQuantity("Coolant", "Pressure drop of the channels [bar]", lambda r: r.dp_channels / 1e5, "%.2f", True),
+    "T_coolant_out":  MapQuantity("Coolant", "Coolant outlet temperature [K]", lambda r: r.T_coolant_out, "%.0f", True),
+    "v_throat":       MapQuantity("Coolant", "Coolant velocity at the throat [m/s]", lambda r: r.v_throat, "%.1f", False),
+    "Re_throat":      MapQuantity("Coolant", "Coolant Reynolds number at the throat", lambda r: r.Re_throat, "%.3g", False, True),
+    "isp":            MapQuantity("Performance", "Specific impulse at ambient pressure [s]", lambda r: r.isp, "%.0f", False),
+    "thrust":         MapQuantity("Performance", "Thrust [N]", lambda r: r.thrust, "%.0f", False),
+    "m_total":        MapQuantity("Performance", "Mass flow [g/s]", lambda r: r.m_total * 1e3, "%.0f", False),
+    "of_feed":        MapQuantity("Performance", "O/F of the feed, film included", lambda r: r.of_feed, "%.2f", False),
+    "cstar":          MapQuantity("Performance", "c* [m/s]", lambda r: r.cstar, "%.0f", False),
+    "Tc":             MapQuantity("Performance", "Combustion temperature [K]", lambda r: r.Tc, "%.0f", True),
+    "p_exit":         MapQuantity("Performance", "Nozzle exit pressure [bar]", lambda r: r.p_exit / 1e5, "%.2f", False),
+    "Y":              MapQuantity("Structure", "Thermal stress / yield strength", lambda r: r.Y, "%.2f", True),
+    "X":              MapQuantity("Structure", "Primary stress / yield strength", lambda r: r.X, "%.2f", True),
+    "creep_damage":   MapQuantity("Structure", "Creep damage per firing", lambda r: r.creep_damage, "%.2g", True, True),
+    "life_startup":   MapQuantity("Structure", "Ligament life, start-up bound [firings]", lambda r: r.life_startup, "%.3g", False, True),
+    "life_steady":    MapQuantity("Structure", "Ligament life, steady state [firings]", lambda r: r.life_steady, "%.3g", False, True),
+    "stiffness_fuel": MapQuantity("Injector", "Fuel injector stiffness, relative to design", lambda r: r.stiffness_fuel, "%.2f", False),
+    "stiffness_ox":   MapQuantity("Injector", "Oxidiser injector stiffness, relative to design", lambda r: r.stiffness_ox, "%.2f", False),
+}
+DEFAULT_MAP = ("T_wall", "chf_ratio", "subcooling_min", "p_inlet")
+
+
+def map_grid(count):
+    # rows and columns of the panels: 1x1, 1x2, 1x3, 2x2, 2x3, 2x3, 2x4, 2x4, 3x3 ...
+    rows = max(1, int(math.sqrt(count)))
+    return rows, max(1, math.ceil(count / rows))
+
+
+def draw_map(fig, results, settings, film, schedule=(), axes=None, fontsize=8.5, theme="light", quantities=DEFAULT_MAP):
     """Heatmaps of the map in fig, one of chamber pressure against O/F per quantity, the strong end of the colours is the unfavourable
     one in each. Cells outside the limits are hatched, the schedule is outlined. axes: (fractions, O/F values) to show, by default those
-    of the results. Points which are not solved yet stay empty. theme: look of plot_style, for the colours of the cells."""
+    of the results. Points which are not solved yet stay empty. theme: look of plot_style, for the colours of the cells. quantities: keys
+    of MAP_QUANTITIES, in the order of the panels."""
+    from matplotlib.colors import LogNorm
     from matplotlib.patches import Rectangle
 
     from .. import plot_style
@@ -433,25 +488,33 @@ def draw_map(fig, results, settings, film, schedule=(), axes=None, fontsize=8.5,
     results = [r for r in results if r.film == film]
     fractions, ofs = axes or (sorted({r.pc_fraction for r in results}, reverse=True), sorted({r.of_ratio for r in results}, reverse=True))
     grid = {(r.pc_fraction, r.of_ratio): r for r in results}
-    # title, value, format, True if a high value is the unfavourable end
-    panels = (("Peak gas side wall temperature [K]", lambda r: r.T_wall, "%.0f", True),
-              ("Heat flux at the channel bottom / CHF", lambda r: r.chf_ratio, "%.2f", True),
-              ("Lowest subcooling of the coolant [K]", lambda r: r.subcooling_min, "%.0f", False),
-              ("Coolant pressure at the channel inlet [bar]", lambda r: r.p_inlet / 1e5, "%.1f", False))
+    panels = [MAP_QUANTITIES[key] for key in quantities] or [MAP_QUANTITIES[key] for key in DEFAULT_MAP]
 
     title = "with the film as modelled" if film else "without credit for the film"
     fig.suptitle("Throttle map, %s. Hatched: outside the limits. Outlined: schedule" % title, fontsize=fontsize + 2)
-    for ax, (label, value, fmt, high_is_bad) in zip(fig.subplots(2, 2).flat, panels):
+    rows, columns = map_grid(len(panels))
+    subplots = list(np.atleast_1d(fig.subplots(rows, columns)).flat)
+    for ax in subplots[len(panels):]:
+        ax.remove()
+    for ax, quantity in zip(subplots, panels):
+        label, value, fmt, high_is_bad = quantity.title, quantity.value, quantity.fmt, quantity.high_is_bad
         ax._tcd_plain = True                    # no grid or background of the theme over the cells
         cmap = colors if high_is_bad else colors.reversed()
-        data = np.array([[value(grid[f, o]) if (f, o) in grid and not grid[f, o].error else np.nan for o in ofs] for f in fractions])
+        data = np.array([[value(grid[f, o]) if (f, o) in grid and not grid[f, o].error else np.nan for o in ofs] for f in fractions],
+                        dtype=float)
+        shown = np.where(np.isfinite(data), data, np.nan)       # an infinite life has a number in its cell but no colour
         solved = bool(np.isfinite(data).any())
-        image = ax.imshow(data, cmap=cmap, aspect="auto")
-        if solved:
+        norm = None
+        if quantity.log and np.any(shown > 0):
+            positive = shown[shown > 0]
+            norm = LogNorm(positive.min(), max(positive.max(), positive.min() * 1.001))
+            shown = np.where(shown > 0, shown, np.nan)
+        image = ax.imshow(shown, cmap=cmap, aspect="auto", norm=norm)
+        if np.isfinite(shown).any():
             fig.colorbar(image, ax=ax, shrink=0.9)
         ax.set_title(label, fontsize=fontsize + 1.5)
-        ax.set_xticks(range(len(ofs)), ["%.2g" % o for o in ofs])
-        ax.set_yticks(range(len(fractions)), ["%.0f" % (f * 100) for f in fractions])
+        ax.set_xticks(range(len(ofs)), ["%g" % round(o, 4) for o in ofs])
+        ax.set_yticks(range(len(fractions)), ["%g" % round(f * 100, 2) for f in fractions])
         ax.set_xlabel("Core O/F", fontsize=fontsize + 0.5)
         ax.set_ylabel("Chamber pressure [% of design]", fontsize=fontsize + 0.5)
         ax.tick_params(length=0, labelsize=fontsize)
@@ -463,9 +526,14 @@ def draw_map(fig, results, settings, film, schedule=(), axes=None, fontsize=8.5,
             for j, o in enumerate(ofs):
                 if np.isnan(data[i, j]):
                     continue
-                # dark numbers and hatching on a light cell, light ones on a dark cell
-                light_cell = plot_style.luminance(cmap(image.norm(data[i, j]))) > 0.5
-                ax.text(j, i, fmt % data[i, j], ha="center", va="center", fontsize=fontsize, color="#1a1a1a" if light_cell else "white")
+                # dark numbers and hatching on a light cell, light ones on a dark cell, a cell without colour has those of the plot
+                if np.isfinite(shown[i, j]):
+                    light_cell = plot_style.luminance(cmap(image.norm(data[i, j]))) > 0.5
+                    color = "#1a1a1a" if light_cell else "white"
+                else:
+                    light_cell = plot_style.luminance(look["text"]) < 0.5
+                    color = look["text"]
+                ax.text(j, i, fmt % data[i, j], ha="center", va="center", fontsize=fontsize, color=color)
                 if not passes(grid[f, o], settings):
                     ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False, hatch="////", linewidth=0,
                                            edgecolor=(0.1, 0.1, 0.1, 0.45) if light_cell else (1.0, 1.0, 1.0, 0.4)))

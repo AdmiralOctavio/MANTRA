@@ -15,8 +15,7 @@ dependencies = [
     "matplotlib",
     "cea",
     "CoolProp",
-    "fipy",
-    "gmsh",
+    "gmsh<5",                        # not tested with gmsh 5 yet
     "plotly",
     "ezdxf",
     "numpy-stl",
@@ -24,7 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["PySide6"]
-dev = ["pytest"]
+dev = ["pytest", "fipy"]          # fipy: reference for the solver of the 2D sections in tests/test_section_solver.py
 
 [project.scripts]
 tcd = "thrust_chamber_designer.cli:main"

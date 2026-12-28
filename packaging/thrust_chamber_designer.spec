@@ -17,7 +17,7 @@ if not gmsh_libs:
 datas = (collect_data_files("cea") + collect_data_files("plotly") + collect_data_files("CoolProp")
          + collect_data_files("thrust_chamber_designer"))
 binaries = gmsh_libs + collect_dynamic_libs("cea") + collect_dynamic_libs("CoolProp")
-hiddenimports = (collect_submodules("fipy.solvers") + collect_submodules("fipy.meshes") + collect_submodules("thrust_chamber_designer")
+hiddenimports = (collect_submodules("thrust_chamber_designer")
                  + ["gmsh", "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg"])
 
 a = Analysis(

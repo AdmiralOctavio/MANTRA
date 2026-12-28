@@ -156,8 +156,9 @@ At the end of the run the length of the channels and the number of turns around 
 
 
 ### 2D section solver 
-A transient thermal simulation is run on each section of the combustion chamber geomerty. Setting up the finite volume system and boundary conditions is done using 
-[FiPy](https://www.ctcms.nist.gov/fipy/). The thermal simualtion takes advantage of symmetry in circumferetial direction, with the flux over the symmetry walls being zero. 
+A transient thermal simulation is run on each section of the combustion chamber geomerty. The finite volume system is set up on the 
+triangles of the mesh in `section_mesh.py` and solved with the sparse direct solver of SciPy. The discretisation is the one of [FiPy](https://www.ctcms.nist.gov/fipy/), which 
+PyRocket used; `tests/test_section_solver.py` compares the two. Sections with the same shape share one mesh. The thermal simualtion takes advantage of symmetry in circumferetial direction, with the flux over the symmetry walls being zero. 
 
 ```math
 \frac{\partial T}{\partial t} = \alpha \nabla T
@@ -390,15 +391,16 @@ The rest follows from these two, and the thermal model runs on each point unchan
 * The throttle valve is taken to be upstream of the channels, so the jacket pressure falls with the chamber pressure: p_inlet = Pc + dp_design (feed / feed_design)^2, the fuel injector and the channels acting as one fixed area with the pressure drop of the design point (coolant inlet pressure less chamber pressure). A staged injector has less area at low flow, so this is the lowest pressure the jacket can see. 'jacket_inlet_pressure' is the place for the curve of a real injector.
 
 The O/F schedule is not an input, it is read off a map: every chamber pressure of 'pc_fractions' is solved with every O/F of 'of_ratios' (8 steps from the design
-O/F towards fuel rich by default). A point keeps the limits if no section fails (above 17 bar of coolant pressure the post-CHF branch can be used up to 1.55 times
+O/F towards fuel rich by default). In the Throttle tab both take ranges as well as single values, e.g. '40 to 100 step 2' for the chamber pressure in % or
+'2 to 4.4 step 0.2' for the O/F, the end included; the design file stores the values as lists. A point keeps the limits if no section fails (above 17 bar of coolant pressure the post-CHF branch can be used up to 1.55 times
 the CHF, below 17 bar every section above the CHF fails), the coolant itself does not reach saturation, and its subcooling stays above 'min_subcooling' (20 K, about
 the lowest of the ethanol CHF tests). 'allow_post_chf' set to False also rejects the post-CHF branch. The schedule takes the highest O/F which keeps the limits
 at each chamber pressure, and a point must also be rich enough for the next point down, because O/F is interpolated between them in operation. Otherwise the
 engine would reach the next point too lean, which matters most where the coolant falls below 17 bar and the post-CHF branch ends. The design point keeps the design O/F
 if it keeps the limits. A schedule of your own can be added with 'schedule' as (chamber pressure fraction, O/F) points, and is solved with the others.
 
-The map is solved twice, with the film as modelled and without credit for it: same flows and pressures, but the wall does not see the film. This bounds the result and
-is not an option to leave out. Going fuel rich extends the liquid film a long way, for the 600 N example it reaches the throat at O/F 2.8 and the end of the nozzle at about 2.2, while the
+With 'no_film_credit' set (*Also solve without credit for the film* in the Throttle tab, off by default) the map is solved twice, with the film as modelled and
+without credit for it: same flows and pressures, but the wall does not see the film. This bounds the result and doubles the points. Going fuel rich extends the liquid film a long way, for the 600 N example it reaches the throat at O/F 2.8 and the end of the nozzle at about 2.2, while the
 model is not validated at and downstream of the throat. On the map of that engine the deepest points need O/F 2.8 with film credit and 2.0 without, so the
 film decides the schedule. The true limit lies between the two until hot fire data places the film. The map runs on a coarse mesh ('map_step_size',
 'map_cell_size_factor'), and the schedules are solved again on the mesh of the design.

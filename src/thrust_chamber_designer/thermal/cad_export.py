@@ -102,6 +102,8 @@ def create_step(cooling_geom, filepath, fillet=0.0, separate=True, n_channels=No
         gmsh.option.setNumber('General.Terminal', 0)
     gmsh.model.add('cooling_jacket')
     occ = gmsh.model.occ
+    parallel = gmsh.option.getNumber('Geometry.OCCParallel')
+    gmsh.option.setNumber('Geometry.OCCParallel', 1)           # the pieces of the channels that split are fused on all cores
 
     def point(st, rho, phi):
         # point at the station st at radius rho and angle phi around the axis
@@ -465,10 +467,12 @@ def create_step(cooling_geom, filepath, fillet=0.0, separate=True, n_channels=No
         solids = repeated(make_channels)
         occ.synchronize()
         faces = gmsh.model.getBoundary(solids, combined=False, oriented=False)
-        occ.remove(solids)
         box = lambda tag: occ.getBoundingBox(2, tag)
         faces = [dt for dt in faces if not (box(dt[1])[3] - box(dt[1])[0] < 1e-5 and min(abs(box(dt[1])[0] - X[[0, -1]])) < 1e-4)]
-        return (JACKET, CHANNELS), [jacket(faces, (ends(0), ends(len(X) - 1)), X, RC, ROUT), repeated(make_channels)]
+        body = jacket(faces, (ends(0), ends(len(X) - 1)), X, RC, ROUT)
+        channels = occ.copy(solids)                                # after the jacket, the order of the parts, with faces of their own
+        occ.remove(solids)
+        return (JACKET, CHANNELS), [body, channels]
 
     try:
         if split:
@@ -480,12 +484,16 @@ def create_step(cooling_geom, filepath, fillet=0.0, separate=True, n_channels=No
             parts = (JACKET, CHANNELS)
             ends = [lambda i=i: [channel(i, k, occ.addCurveLoop) for k in range(n_channels)] for i in (0, len(x) - 1)]
             bodies = [jacket(lofted(channel, solid=False), ends), lofted(channel)]
-        # only the solids in the file, not the construction curves and points: remove keeps what is on the boundary of a solid
+        # only the solids in the file, not the construction surfaces, curves and points: what is not on the boundary of a solid
+        occ.synchronize()
+        keep = gmsh.model.getEntities(3)
         for dim in (2, 1, 0):
-            occ.remove(occ.getEntities(dim))
+            keep = gmsh.model.getBoundary(keep, combined=False, oriented=False)
+            occ.remove(sorted(set(occ.getEntities(dim)) - set(keep)))
         occ.synchronize()
         gmsh.write(filepath)
     finally:
+        gmsh.option.setNumber('Geometry.OCCParallel', parallel)
         gmsh.model.remove()
         if not initialised:
             gmsh.finalize()

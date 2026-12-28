@@ -75,8 +75,9 @@ The tabs follow the order of the work:
    coefficients, coolant pressure, Reynolds number, wall temperature differences, stresses, Bree diagram, creep, cyclic life), the temperature field of
    every section, and the 3D view of the joined sections.
 6. **Throttle**: thermal limits over the throttle range. *Run throttle analysis* (F7) solves every chamber pressure with every core O/F on
-   the contour of the nozzle, with and without credit for the film. The map fills up as the points are solved, and at the end the O/F
-   schedules read off it are solved on the mesh of the Thermal tab and listed with their limits and notes. *Cancel* stops it at any time,
+   the contour of the nozzle, with the film as modelled and, if *Also solve without credit for the film* is ticked, without credit for it. The map fills up as the points are solved, and at the end the O/F
+   schedules read off it are solved on the mesh of the Thermal tab and listed with their limits and notes. *Graphs* chooses the heatmaps of
+   the map (wall and coolant limits, Isp, thrust, mass flow, c*, stresses, life, injector stiffness and more). *Cancel* stops it at any time,
    and *Open results* shows an earlier run again. See *Throttling* in [docs/thermal_model.md](docs/thermal_model.md).
 
 Designs are saved as JSON files (File menu). *View* switches between a light, a dark, an Aero theme (Vista / 7, Frutiger Aero) and
@@ -106,8 +107,8 @@ tcd run my_engine.json -o results         # nozzle and thermal simulation, all f
 tcd throttle my_engine.json -o results    # map of throttle level against O/F, and the O/F schedules read off it
 ```
 
-`tcd throttle` solves every chamber pressure with every core O/F on the fixed contour, with and without credit for the film, and writes
-`throttle_map.csv`, `throttle_map_film.png`, `throttle_map_no_film.png` and, for the schedules on the mesh of the design,
+`tcd throttle` solves every chamber pressure with every core O/F on the fixed contour, with the film as modelled and, with `no_film_credit`
+in the `throttle` block, without credit for it, and writes `throttle_map.csv`, `throttle_map_film.png` (and `throttle_map_no_film.png`) and, for the schedules on the mesh of the design,
 `throttle_schedule.csv`. It takes several minutes, `-j` sets the number of points solved at the same time and `--no-verify` stops after the
 map. The ranges, limits and an optional schedule of your own are in the `throttle` block of the design file, see
 [docs/thermal_model.md](docs/thermal_model.md).

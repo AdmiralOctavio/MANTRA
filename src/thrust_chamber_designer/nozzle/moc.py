@@ -11,6 +11,7 @@
 # Imports
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -74,12 +75,17 @@ def characteristic_net(L, mach, g, Refinement):
     def v_region(k, n, dv):
         return 2 * dv * (n - 1) + (k - 1) * dv
 
+    # the net has the same few hundred Prandtl-Meyer angles over and over again, each is only inverted once
+    @lru_cache(maxsize=None)
+    def mach_number(v):
+        return IT.PMinv(v, g)
+
     def slopes(k, n, dv, g):
         v_kn = v_region(k, n, dv)
         v_km1np1 = v_region(k - 1, n + 1, dv)
 
-        M_kn = IT.PMinv(v_kn, g)
-        M_km1np1 = IT.PMinv(v_km1np1, g)
+        M_kn = mach_number(v_kn)
+        M_km1np1 = mach_number(v_km1np1)
 
         mu_kn = IT.mu(M_kn)
         mu_km1np1 = IT.mu(M_km1np1)

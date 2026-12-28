@@ -1,6 +1,6 @@
 """
 Work that would block the window: the nozzle (a few seconds) runs in a thread, the thermal simulation and the throttle analysis
-(minutes) in a separate process. A process can be stopped at any time with Cancel, and the window stays responsive while FiPy and
+(minutes) in a separate process. A process can be stopped at any time with Cancel, and the window stays responsive while the solver and
 CoolProp keep a CPU busy.
 
 The thermal process sends messages through a queue:

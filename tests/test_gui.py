@@ -270,6 +270,21 @@ def test_cooling_tab_channel_splits(app):
     window.close()
 
 
+def test_lists_of_numbers_take_ranges():
+    from thrust_chamber_designer.gui.tab_throttle import format_numbers, parse_numbers
+
+    assert parse_numbers("40 to 100 step 20") == [40, 60, 80, 100]
+    assert parse_numbers("100 to 40 step 20") == [100, 80, 60, 40]
+    assert parse_numbers("40-100 step 20, 20; 10") == [40, 60, 80, 100, 20, 10]
+    assert parse_numbers("40 to 100 step 25") == [40, 65, 90, 100]          # the end is always included
+    assert parse_numbers("2 to 2.6 step 0.2") == [2.0, 2.2, 2.4, 2.6]
+    for bad in ("40 to 100", "40 to 100 step 0", "40 to 100 step -5", "1 to 1e6 step 1"):
+        with pytest.raises(ValueError):
+            parse_numbers(bad)
+    for text in ("40 to 100 step 2", "100, 85, 70 to 30 step 10, 25, 20", "4.4 to 1.6 step 0.4", "1, 2, 3", "40 to 96 step 7, 100"):
+        assert format_numbers(parse_numbers(text)) == text
+
+
 def test_throttle_tab_inputs(app):
     from thrust_chamber_designer.gui.main_window import MainWindow
     from thrust_chamber_designer.gui.tab_throttle import parse_schedule
@@ -279,16 +294,42 @@ def test_throttle_tab_inputs(app):
     tab = window.throttle_tab
     window.design.film.injector_fraction = 0.35
     window.refresh()
+    assert tab.points_note.text().startswith("72 points")
+    tab.no_film.setChecked(True)
+    assert window.design.throttle.no_film_credit
     assert tab.points_note.text().startswith("144 points")
 
     tab.levels.setText("100, 50")
     tab.levels.editingFinished.emit()
     assert window.design.throttle.pc_fractions == [1.0, 0.5]
     assert tab.points_note.text().startswith("32 points")
+    window.design.film.injector_fraction = 0.0
+    window.refresh()
+    assert not tab.no_film.isEnabled() and tab.points_note.text().startswith("16 points")
+    window.design.film.injector_fraction = 0.35
+    window.refresh()
 
     tab.of_values.setText("3.2, 2.8")
     tab.of_values.editingFinished.emit()
     assert window.design.throttle.of_ratios == [3.2, 2.8]
+
+    # ranges 'start to end step size', also among single values, and the list shown back as ranges
+    tab.levels.setText("40 to 100 step 2")
+    tab.levels.editingFinished.emit()
+    assert len(window.design.throttle.pc_fractions) == 31 and window.design.throttle.pc_fractions[1] == 0.42
+    assert tab.levels.text() == "40 to 100 step 2"
+    assert tab.points_note.text().startswith("186 points: 31 chamber pressures")
+    tab.of_values.setText("2, 2.5 to 4.4 step 0.5")
+    tab.of_values.editingFinished.emit()
+    assert window.design.throttle.of_ratios == [2.0, 2.5, 3.0, 3.5, 4.0, 4.4]
+    for bad in ("0 to 100 step 10", "40 to 100 step 0", "1 to 100 step 0.01"):
+        tab.levels.setText(bad)
+        tab.levels.editingFinished.emit()
+        assert tab.levels.text() == "40 to 100 step 2"
+    tab.levels.setText("100, 50")
+    tab.levels.editingFinished.emit()
+    tab.of_values.setText("3.2, 2.8")
+    tab.of_values.editingFinished.emit()
 
     tab.own.setText("100:4.4, 50:3.0")
     tab.own.editingFinished.emit()
@@ -360,6 +401,25 @@ def test_throttle_tab_shows_results_and_marks_outdated_ones(app):
     assert tab.table.rowCount() == 1
     assert not tab._film()
     assert tab.state.text() == ""
+
+    # the graphs of the map are chosen in the menu, at least one stays, and the choice is kept for the next start
+    saved = window.settings.value("throttle_graphs")
+    try:
+        tab.set_graphs(["thrust", "T_wall", "isp"])
+        assert tab.graphs_shown() == ["T_wall", "isp", "thrust"]
+        assert [ax.get_title() for ax in tab.map.figure.axes if ax.images] == ["Peak gas side wall temperature [K]",
+                                                                                "Specific impulse at ambient pressure [s]", "Thrust [N]"]
+        assert window.settings.value("throttle_graphs") == "T_wall,isp,thrust"
+        other = MainWindow(app)
+        assert other.throttle_tab.graphs_shown() == ["T_wall", "isp", "thrust"]
+        other.modified = False
+        other.close()
+        tab.set_graphs(["isp"])
+        tab.graph_actions["isp"].setChecked(False)
+        assert tab.graphs_shown() == ["isp"]
+        assert tab.table.horizontalHeaderItem(5).text() == "Isp [s]"
+    finally:
+        window.settings.setValue("throttle_graphs", saved or "")
 
     window.design.operating.of_ratio = 4.0
     window.design_changed()

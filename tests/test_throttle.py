@@ -1,4 +1,5 @@
 import copy
+import math
 import dataclasses
 import os
 
@@ -231,6 +232,24 @@ def test_map_takes_the_colours_of_the_theme():
         assert to_hex(ax.patches[-1].get_edgecolor()) == plot_style.palette(theme)["map_outline"]
 
 
+def test_map_draws_the_chosen_quantities():
+    from matplotlib.figure import Figure
+
+    results = [result(1.0, 4.4, thrust=600.0, m_total=0.25, life_startup=math.inf, Re_throat=2e4),
+               result(0.5, 4.4, thrust=280.0, m_total=0.125, life_startup=40.0, Re_throat=8e3, error='failed')]
+    assert results[0].isp == pytest.approx(600.0 / (0.25 * 9.80665))
+    assert math.isnan(ThrottleResult(1.0, 4.4, True).isp)
+    for keys in (['isp'], ['isp', 'thrust', 'life_startup'], list(throttle.MAP_QUANTITIES)):
+        fig = Figure()
+        throttle.draw_map(fig, results, ThrottleSettings(), True, [(1.0, 4.4)], quantities=keys)
+        fig.canvas.draw()
+        panels = [ax for ax in fig.axes if ax.images]
+        assert [ax.get_title() for ax in panels] == [throttle.MAP_QUANTITIES[k].title for k in keys]
+        rows, columns = throttle.map_grid(len(keys))
+        assert rows * columns >= len(keys) > (rows - 1) * columns
+    assert throttle.map_grid(1) == (1, 1) and throttle.map_grid(3) == (1, 3) and throttle.map_grid(4) == (2, 2)
+
+
 def test_map_includes_the_design_point():
     design = Design()
     design.throttle.pc_fractions = [0.5]
@@ -242,7 +261,11 @@ def test_film_credit_needs_a_film():
     design = Design()
     assert throttle.credit_modes(design) == (True,)
     design.film.injector_fraction = 0.2
+    assert throttle.credit_modes(design) == (True,)
+    design.throttle.no_film_credit = True
     assert throttle.credit_modes(design) == (True, False)
+    design.film.injector_fraction = 0.0
+    assert throttle.credit_modes(design) == (True,)
 
 
 @pytest.mark.slow

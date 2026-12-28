@@ -173,6 +173,7 @@ class ThrottleSettings:
     map_cell_size_factor: float = 0.3      # cell size of the 2D sections for the map, as a fraction of the smallest inner wall thickness
     min_subcooling: float = 20.0           # lowest allowed distance of the coolant from its saturation temperature [K]
     allow_post_chf: bool = True            # accept sections on the post-CHF branch, as the design point may be
+    no_film_credit: bool = False           # also solve the map and schedules without credit for the film, the bound if the film does less
 
 
 @dataclass
