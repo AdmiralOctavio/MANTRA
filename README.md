@@ -15,6 +15,8 @@ It combines two earlier tools:
   life check (elastic core stress after O'Donnell-Porowski and ligament thinning after Porowski et al., NASA CR-168261). Documentation of the models in
   [docs/thermal_model.md](docs/thermal_model.md).
 
+AI Usage Note: Throughout the development of this project, LLMs (Claude) have been utilised for specific tasks and improvements. However, the fundamental models behind this tool have not been generated or developed by such LLMs o.e. The following is what Claude has been utilised for this project thusfar: Creation of GUI/UI, research regarding L-PBF material properties (verified manually), research regarding nucleate and post-nucleate boiling models, .STEP CAD file generation. 
+
 ![Chamber and nozzle](docs/images/chamber.png)
 
 ## Installation
